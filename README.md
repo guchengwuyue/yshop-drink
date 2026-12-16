@@ -155,13 +155,14 @@ yshop-drink-uniapp-vue3      # 移动端（UniApp Vue3，支持微信小程序 /
 
 ### 后台截图
 
-![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260919180832_664_52.png)
-![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260919180850_665_52.png)
-![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260919180949_667_52.png)
-![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260919180917_666_52.png)
-![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260919181048_669_52.png)
-![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260919181019_668_52.png)
-![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260919181200_671_52.png)
+![后台登录](assets/admin-login.png)
+![收银登录](assets/cashier-login.png)
+![后台首页](assets/admin-dashboard.png)
+![收银台](assets/cashier-pos.png)
+![桌台](assets/cashier-table.png)
+![订单](assets/cashier-orders.png)
+![核销](assets/cashier-verify.png)
+![统计](assets/cashier-stats.png)
 
 ## 技术栈
 
