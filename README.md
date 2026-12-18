@@ -149,9 +149,11 @@ yshop-drink-uniapp-vue3      # 移动端（UniApp Vue3，支持微信小程序 /
 
 | | |
 |:---:|:---:|
-| ![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260918084836_639_52.jpg)| ![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260918084838_641_52.jpg) |
-| ![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260918084835_638_52.jpg) | ![小程序截图 4](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260309235857_557_6.png) |
+| ![小程序首页](assets/miniapp-home.png)| ![输入图片说明](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260918084838_641_52.jpg) |
+| ![小程序我的](assets/miniapp-mine.png) | ![小程序截图 4](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260309235857_557_6.png) |
 | ![小程序截图 5](assets/10003.jpg) | ![小程序截图 6](assets/%E5%BE%AE%E4%BF%A1%E5%9B%BE%E7%89%87_20260309235856_556_6.png) |
+| ![骑手中心](assets/miniapp-rider.png) | ![商户中心](assets/miniapp-merchant.png) |
+| ![账户登录](assets/miniapp-login.png) | |
 
 ### 后台截图
 
