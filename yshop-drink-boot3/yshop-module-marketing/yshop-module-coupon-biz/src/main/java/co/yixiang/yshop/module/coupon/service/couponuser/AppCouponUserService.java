@@ -23,6 +23,19 @@ public interface AppCouponUserService extends IService<CouponUserDO> {
      */
     List<AppMyCouponVO> getList(Long uid, Long shopId,int type, int page, int pagesize);
 
+    /**
+     * 乐观核销优惠券（未使用 → 已使用），失败抛业务异常
+     *
+     * @param couponUserId 用户优惠券 id
+     * @param uid          用户 id
+     */
+    void useCoupon(Integer couponUserId, Long uid);
 
+    /**
+     * 乐观回退优惠券（已使用 → 未使用）
+     *
+     * @param couponUserId 用户优惠券 id
+     */
+    void releaseCoupon(Integer couponUserId);
 
 }

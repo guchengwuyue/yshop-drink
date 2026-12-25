@@ -2,13 +2,9 @@ package co.yixiang.yshop.module.score.service.scoreorder;
 
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.NumberUtil;
-import cn.hutool.core.util.StrUtil;
-import co.yixiang.yshop.framework.common.constant.ShopConstants;
 import co.yixiang.yshop.framework.common.enums.OrderInfoEnum;
 import co.yixiang.yshop.framework.common.enums.ShopCommonEnum;
-import co.yixiang.yshop.framework.common.exception.ErrorCode;
 import co.yixiang.yshop.framework.common.util.servlet.ServletUtils;
-import co.yixiang.yshop.framework.ip.core.utils.IPUtils;
 import co.yixiang.yshop.module.member.dal.dataobject.user.MemberUserDO;
 import co.yixiang.yshop.module.member.dal.dataobject.useraddress.UserAddressDO;
 import co.yixiang.yshop.module.member.enums.BillDetailEnum;
@@ -28,6 +24,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.stereotype.Service;
@@ -37,8 +34,8 @@ import org.springframework.validation.annotation.Validated;
 
 import jakarta.annotation.Resource;
 
-import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static co.yixiang.yshop.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -50,6 +47,7 @@ import static co.yixiang.yshop.module.score.enums.ErrorCodeConstants.*;
  *
  * @author yshop
  */
+@Slf4j
 @Service
 @Validated
 public class AppScoreOrderServiceImpl extends ServiceImpl<ScoreOrderMapper, ScoreOrderDO> implements AppScoreOrderService {
@@ -69,7 +67,10 @@ public class AppScoreOrderServiceImpl extends ServiceImpl<ScoreOrderMapper, Scor
     @Resource
     private  AppUserAddressService appUserAddressService;
 
-    private static final String STOCK_LOCK_KEY = "score:order:stock:lock";
+    /** 积分商品级库存锁：score:stock:lock:{productId} */
+    private static final String STOCK_LOCK_KEY_PREFIX = "score:stock:lock:";
+    private static final long STOCK_LOCK_WAIT_SECONDS = 5L;
+    private static final long STOCK_LOCK_LEASE_SECONDS = 10L;
 
 
     /**
@@ -231,22 +232,28 @@ public class AppScoreOrderServiceImpl extends ServiceImpl<ScoreOrderMapper, Scor
 
 
     /**
-     * 减库存增加销量
+     * 减库存增加销量：商品级锁 + 乐观扣减，抢锁失败或库存不足直接抛错
      *
      * @param productId 商品id
      * @param number 商品数量
      */
     private void deStockIncSale(Long productId, Integer number) {
-
-        //对库存加锁
-        RLock lock = redissonClient.getLock(STOCK_LOCK_KEY);
-        if (lock.tryLock()) {
-            try {
-                scoreProductMapper.decStockIncSales(number,productId);
-            }catch (Exception ex) {
-                log.error("[deStockIncSale][执行异常]", ex);
-                throw exception(new ErrorCode(999999,ex.getMessage()));
-            } finally {
+        RLock lock = redissonClient.getLock(STOCK_LOCK_KEY_PREFIX + productId);
+        boolean locked = false;
+        try {
+            locked = lock.tryLock(STOCK_LOCK_WAIT_SECONDS, STOCK_LOCK_LEASE_SECONDS, TimeUnit.SECONDS);
+            if (!locked) {
+                throw exception(STOCK_LOCK_BUSY);
+            }
+            int rows = scoreProductMapper.decStockIncSales(number, productId);
+            if (rows == 0) {
+                throw exception(PRODUCT_NOT_STOCK);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw exception(STOCK_LOCK_BUSY);
+        } finally {
+            if (locked) {
                 lock.unlock();
             }
         }

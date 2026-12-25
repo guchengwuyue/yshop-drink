@@ -8,7 +8,6 @@ import co.yixiang.yshop.framework.common.constant.ShopConstants;
 import co.yixiang.yshop.framework.common.enums.OrderInfoEnum;
 import co.yixiang.yshop.framework.common.enums.PayIdEnum;
 import co.yixiang.yshop.framework.common.enums.ShopCommonEnum;
-import co.yixiang.yshop.framework.common.exception.ErrorCode;
 import co.yixiang.yshop.framework.tenant.core.aop.TenantIgnore;
 import co.yixiang.yshop.framework.tenant.core.context.TenantContextHolder;
 import co.yixiang.yshop.module.coupon.dal.dataobject.couponuser.CouponUserDO;
@@ -77,9 +76,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static co.yixiang.yshop.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static co.yixiang.yshop.module.coupon.enums.ErrorCodeConstants.COUPON_USER_NOT_EXISTS;
 import static co.yixiang.yshop.module.member.enums.ErrorCodeConstants.COUPON_NOT_CONDITION;
 import static co.yixiang.yshop.module.member.enums.ErrorCodeConstants.USER_ADDRESS_NOT_EXISTS;
 import static co.yixiang.yshop.module.order.enums.ErrorCodeConstants.*;
+import static co.yixiang.yshop.module.product.enums.ErrorCodeConstants.STORE_PRODUCT_ATTR_VALUE_NOT_EXISTS;
 
 /**
  * 订单 Service 实现类
@@ -125,8 +126,10 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
     @Resource
     private MerchantDetailsService merchantDetailsService;
 
-    private static final String LOCK_KEY = "cart:check:stock:lock";
-    private static final String STOCK_LOCK_KEY = "cart:do:stock:lock";
+    /** SKU 级库存锁：stock:lock:{shopId}:{productId}:{sku} */
+    private static final String STOCK_LOCK_KEY_PREFIX = "stock:lock:";
+    private static final long STOCK_LOCK_WAIT_SECONDS = 5L;
+    private static final long STOCK_LOCK_LEASE_SECONDS = 10L;
 
 
 
@@ -183,47 +186,36 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
         BigDecimal postagePrice = storeShopDO.getDeliveryPrice();
         BigDecimal deductionPrice = BigDecimal.ZERO;
 
-        //对库存检查加锁
-        RLock lock = redissonClient.getLock(LOCK_KEY);
-        if (lock.tryLock()){
-            try {
-                for (int i = 0;i < productIds.size();i++){
-                    String newSku = StrUtil.replace(specs.get(i),"|",",");
-                    appStoreProductService.checkProductStock(uid, Long.valueOf(productIds.get(i)),
-                            Integer.valueOf(numbers.get(i)), newSku);
-                    totalNum += Integer.valueOf(numbers.get(i));
+        // 校验商品与算价（不加长持锁；真正扣减依赖乐观库存 + SKU 锁）
+        for (int i = 0; i < productIds.size(); i++) {
+            String newSku = StrUtil.replace(specs.get(i), "|", ",");
+            Long productId = Long.valueOf(productIds.get(i));
+            Integer buyNum = Integer.valueOf(numbers.get(i));
+            appStoreProductService.checkProductStock(uid, productId, buyNum, newSku);
+            totalNum += buyNum;
 
-                    StoreProductAttrValueDO storeProductAttrValue = storeProductAttrValueService
-                            .getOne(Wrappers.<StoreProductAttrValueDO>lambdaQuery()
-                                    .eq(StoreProductAttrValueDO::getSku, newSku)
-                                    .eq(StoreProductAttrValueDO::getProductId, productIds.get(i)));
-
-                    sumPrice = NumberUtil.add(sumPrice, NumberUtil.mul(numbers.get(i),
-                            storeProductAttrValue.getPrice().toString()));
-                }
-
-            }catch (Exception ex) {
-                log.error("[checkProductStock][执行异常]", ex);
-                throw exception(new ErrorCode(999999,ex.getMessage()));
-            } finally {
-                lock.unlock();
+            StoreProductAttrValueDO storeProductAttrValue = storeProductAttrValueService
+                    .getOne(Wrappers.<StoreProductAttrValueDO>lambdaQuery()
+                            .eq(StoreProductAttrValueDO::getSku, newSku)
+                            .eq(StoreProductAttrValueDO::getProductId, productId));
+            if (storeProductAttrValue == null) {
+                throw exception(STORE_PRODUCT_ATTR_VALUE_NOT_EXISTS);
             }
+            sumPrice = NumberUtil.add(sumPrice, NumberUtil.mul(numbers.get(i),
+                    storeProductAttrValue.getPrice().toString()));
         }
 
-        //计算优惠券价格
-        if(StrUtil.isNotBlank(param.getCouponId())){
-            CouponUserDO couponUserDO = appCouponUserService.getById(param.getCouponId());
-            if(couponUserDO != null){
-                if(couponUserDO.getLeast().compareTo(sumPrice) > 0) {
-                    throw exception(COUPON_NOT_CONDITION);
-                }
-                couponPrice = couponUserDO.getValue();
-
-                //使用了优惠券扣优惠券
-                couponUserDO.setStatus(ShopCommonEnum.IS_STATUS_1.getValue());
-                appCouponUserService.updateById(couponUserDO);
-
+        //计算优惠券价格（仅校验，核销与落单同事务）
+        CouponUserDO couponUserDO = null;
+        if (StrUtil.isNotBlank(param.getCouponId())) {
+            couponUserDO = appCouponUserService.getById(param.getCouponId());
+            if (couponUserDO == null) {
+                throw exception(COUPON_USER_NOT_EXISTS);
             }
+            if (couponUserDO.getLeast().compareTo(sumPrice) > 0) {
+                throw exception(COUPON_NOT_CONDITION);
+            }
+            couponPrice = couponUserDO.getValue();
         }
 
 
@@ -247,6 +239,21 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
                 && StrUtil.isNotBlank(param.getOrderId())){
 
         }else{
+            // 外卖地址先校验，再同事务：占券 → 写订单 → 扣库存（失败整体回滚）
+            UserAddressDO userAddress = null;
+            if (OrderLogEnum.ORDER_TAKE_OUT.getValue().equals(param.getOrderType())) {
+                if (StrUtil.isEmpty(param.getAddressId())) {
+                    throw exception(SELECT_ADDRESS);
+                }
+                userAddress = appUserAddressService.getById(param.getAddressId());
+                if (ObjectUtil.isNull(userAddress)) {
+                    throw exception(USER_ADDRESS_NOT_EXISTS);
+                }
+            }
+            if (couponUserDO != null) {
+                appCouponUserService.useCoupon(couponUserDO.getId(), uid);
+            }
+
             //生成分布式唯一值
             orderSn = IdUtil.getSnowflake(0, 0).nextIdStr();
 
@@ -262,15 +269,7 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
             storeOrder.setShopName(storeShopDO.getName());
             storeOrder.setUid(uid);
             storeOrder.setOrderId(orderSn);
-            //处理如果是外卖 地址
-            if(OrderLogEnum.ORDER_TAKE_OUT.getValue().equals(param.getOrderType())){
-                if (StrUtil.isEmpty(param.getAddressId())) {
-                    throw exception(SELECT_ADDRESS);
-                }
-                UserAddressDO userAddress = appUserAddressService.getById(param.getAddressId());
-                if (ObjectUtil.isNull(userAddress)) {
-                    throw exception(USER_ADDRESS_NOT_EXISTS);
-                }
+            if (userAddress != null) {
                 storeOrder.setRealName(userAddress.getRealName());
                 storeOrder.setUserPhone(userAddress.getPhone());
                 storeOrder.setUserAddress(userAddress.getAddress() + " " + userAddress.getDetail());
@@ -304,8 +303,8 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
         }
 
 
-        // 减库存加销量
-        this.deStockIncSale(productIds,numbers,specs);
+        // 减库存加销量（SKU 锁 + 乐观扣减）
+        this.deStockIncSale(storeShopDO.getId(), productIds, numbers, specs);
 
 
         //保存购物车商品信息，异步执行
@@ -551,32 +550,44 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
     }
 
     /**
-     * 减库存增加销量
+     * 减库存增加销量：按 SKU 加锁，失败直接抛错；扣减依赖乐观 SQL（stock >= num）
      *
-     * @param productIds 商品id
-     * @param numbers 商品数量
-     * @param specs 商品规格
+     * @param shopId     门店 id
+     * @param productIds 商品 id
+     * @param numbers    商品数量
+     * @param specs      商品规格
      */
     @Transactional(propagation = Propagation.REQUIRED, rollbackFor = Exception.class)
-    public void deStockIncSale(List<String> productIds,List<String> numbers,List<String> specs) {
-
-
+    public void deStockIncSale(Long shopId, List<String> productIds, List<String> numbers, List<String> specs) {
         log.info("========减库存增加销量start=========");
-        //对库存加锁
-        RLock lock = redissonClient.getLock(STOCK_LOCK_KEY);
-        if (lock.tryLock()) {
-            try {
-                for (int i = 0;i < productIds.size();i++){
-                    String newSku = StrUtil.replace(specs.get(i),"|",",");
-                    appStoreProductService.decProductStock(Integer.valueOf(numbers.get(i)),
-                            Long.valueOf(productIds.get(i)),
-                            newSku, 0L, "");
-                }
-            }catch (Exception ex) {
-                log.error("[deStockIncSale][执行异常]", ex);
-                throw exception(new ErrorCode(999999,ex.getMessage()));
-            } finally {
-                lock.unlock();
+        // 去重并排序，避免同 SKU 重复加锁 / 多 SKU 死锁
+        TreeSet<String> lockKeys = new TreeSet<>();
+        for (int i = 0; i < productIds.size(); i++) {
+            String newSku = StrUtil.replace(specs.get(i), "|", ",");
+            lockKeys.add(STOCK_LOCK_KEY_PREFIX + shopId + ":" + productIds.get(i) + ":" + newSku);
+        }
+        RLock[] locks = lockKeys.stream()
+                .map(redissonClient::getLock)
+                .toArray(RLock[]::new);
+        RLock multiLock = locks.length == 1 ? locks[0] : redissonClient.getMultiLock(locks);
+        boolean locked = false;
+        try {
+            locked = multiLock.tryLock(STOCK_LOCK_WAIT_SECONDS, STOCK_LOCK_LEASE_SECONDS, TimeUnit.SECONDS);
+            if (!locked) {
+                throw exception(STOCK_LOCK_BUSY);
+            }
+            for (int i = 0; i < productIds.size(); i++) {
+                String newSku = StrUtil.replace(specs.get(i), "|", ",");
+                appStoreProductService.decProductStock(Integer.valueOf(numbers.get(i)),
+                        Long.valueOf(productIds.get(i)),
+                        newSku, 0L, "");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw exception(STOCK_LOCK_BUSY);
+        } finally {
+            if (locked) {
+                multiLock.unlock();
             }
         }
     }
@@ -936,9 +947,9 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
     }
 
     /**
-     * 退回优惠券
+     * 退回优惠券（取消未支付订单时乐观回退）
      *
-     * @param order 订单 todo
+     * @param order 订单
      */
     private void regressionCoupon(AppStoreOrderQueryVo order, Integer type) {
         if (OrderInfoEnum.PAY_STATUS_1.getValue().equals(order.getPaid())
@@ -947,17 +958,7 @@ public class AppStoreOrderServiceImpl extends ServiceImpl<StoreOrderMapper,Store
         }
 
         if (order.getCouponId() != null && order.getCouponId() > 0) {
-
-            CouponUserDO couponUser = appCouponUserService
-                    .getOne(Wrappers.<CouponUserDO>lambdaQuery()
-                            .eq(CouponUserDO::getId, order.getCouponId())
-                            .eq(CouponUserDO::getStatus, ShopCommonEnum.IS_STATUS_1.getValue())
-                            .eq(CouponUserDO::getUserId, order.getUid()));
-
-            if (ObjectUtil.isNotNull(couponUser)) {
-                couponUser.setStatus(ShopCommonEnum.IS_STATUS_0.getValue());
-                appCouponUserService.updateById(couponUser);
-            }
+            appCouponUserService.releaseCoupon(order.getCouponId());
         }
     }
 

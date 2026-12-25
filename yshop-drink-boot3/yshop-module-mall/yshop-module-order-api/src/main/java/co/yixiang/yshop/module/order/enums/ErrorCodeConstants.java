@@ -36,6 +36,7 @@ public interface ErrorCodeConstants {
 
 
     ErrorCode STORE_ORDER_DESK_NOT = new ErrorCode(1008007023, "当前桌号不存在");
+    ErrorCode STOCK_LOCK_BUSY = new ErrorCode(1008007024, "库存繁忙，请稍后重试");
 
 
 

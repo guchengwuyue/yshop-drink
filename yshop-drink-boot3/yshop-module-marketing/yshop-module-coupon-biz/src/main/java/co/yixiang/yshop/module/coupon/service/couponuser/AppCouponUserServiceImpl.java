@@ -10,6 +10,7 @@ import co.yixiang.yshop.module.coupon.enums.CouponStatusEnum;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.validation.annotation.Validated;
 
@@ -17,11 +18,15 @@ import jakarta.annotation.Resource;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import static co.yixiang.yshop.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static co.yixiang.yshop.module.coupon.enums.ErrorCodeConstants.COUPON_ALREADY_USED;
+
 /**
  * 用户领的优惠券 Service 实现类
  *
  * @author yshop
  */
+@Slf4j
 @Service
 @Validated
 public class AppCouponUserServiceImpl extends ServiceImpl<CouponUserMapper, CouponUserDO> implements AppCouponUserService {
@@ -64,6 +69,23 @@ public class AppCouponUserServiceImpl extends ServiceImpl<CouponUserMapper, Coup
                 .eq(CouponUserDO::getUserId,uid);
         IPage<CouponUserDO> pageList = this.baseMapper.selectPage(pageModel, wrapper);
         return CouponUserConvert.INSTANCE.convertList03(pageList.getRecords());
+    }
+
+    @Override
+    public void useCoupon(Integer couponUserId, Long uid) {
+        int rows = userMapper.useCoupon(couponUserId, uid.intValue(),
+                ShopCommonEnum.IS_STATUS_0.getValue(),
+                ShopCommonEnum.IS_STATUS_1.getValue());
+        if (rows == 0) {
+            throw exception(COUPON_ALREADY_USED);
+        }
+    }
+
+    @Override
+    public void releaseCoupon(Integer couponUserId) {
+        userMapper.releaseCoupon(couponUserId,
+                ShopCommonEnum.IS_STATUS_0.getValue(),
+                ShopCommonEnum.IS_STATUS_1.getValue());
     }
 
 
